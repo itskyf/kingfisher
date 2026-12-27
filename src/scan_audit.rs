@@ -896,26 +896,6 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
-    // MSYS2 Git writes POSIX absolute paths into worktree links, which native
-    // gix cannot resolve on Windows. Use native fixture creation (without hooks)
-    // while keeping Git as the independent commit-count oracle.
-    fn add_worktree(repo: &gix::Repository, path: &Path, head: gix::ObjectId) {
-        let repo = gix::open_opts(
-            repo.git_dir(),
-            gix::open::Options::isolated()
-                .config_overrides(["user.name=tester", "user.email=tester@example.com"]),
-        )
-        .unwrap();
-        repo.prepare_add_worktree(
-            path,
-            gix::worktree::add::Head::Detached(head),
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .unwrap()
-        .persist()
-        .unwrap();
-    }
-
     fn assert_count_matches_git(root: &Path, branch: Option<&str>, expected: u64) {
         let args = match branch {
             Some(branch) => scan_args(&["--branch", branch]),
@@ -1076,7 +1056,7 @@ mod tests {
         let initial = commit(&repo, &[]);
         fixture::detach_head(&repo, initial).unwrap();
         let linked = root.join("linked worktree é");
-        add_worktree(&repo, &linked, initial);
+        fixture::add_worktree(&repo, &linked, initial).unwrap();
 
         // Check both directions without Git/MSYS2 path translation. A POSIX
         // /c/... link would resolve against the wrong drive root on Windows.
@@ -1116,8 +1096,7 @@ mod tests {
         .unwrap();
         fixture::set_head(&repo, "refs/heads/main").unwrap();
         let linked = root.join("linked worktree");
-        add_worktree(&repo, &linked, initial);
-        let linked_repo = gix::open(&linked).unwrap();
+        let linked_repo = fixture::add_worktree(&repo, &linked, initial).unwrap();
         fixture::detach_head(&linked_repo, linked_detached).unwrap();
         fixture::reference(
             &linked_repo,
@@ -1155,8 +1134,7 @@ mod tests {
         .unwrap();
         fixture::set_head(&repo, "refs/heads/main").unwrap();
         let linked = root.join("linked worktree");
-        add_worktree(&repo, &linked, initial);
-        let linked_repo = gix::open(&linked).unwrap();
+        let linked_repo = fixture::add_worktree(&repo, &linked, initial).unwrap();
         fixture::detach_head(&linked_repo, detached).unwrap();
         linked_repo.worktree().unwrap().set_lock(Some("offline worktree".into())).unwrap();
         assert_count_matches_git(root, None, 2);

@@ -484,6 +484,29 @@ pub fn open_git_repo(path: &Path) -> Result<Option<Repository>> {
     open_git_repo_with_options(path, true)
 }
 
+/// The walker visits ordinary `.git` directories directly. Linked worktrees use a file instead.
+pub(crate) fn open_linked_worktree(
+    root: &Path,
+    excludes: Option<&GlobSet>,
+) -> Result<Option<Repository>> {
+    let marker = root.join(".git");
+    if excludes.is_some_and(|patterns| patterns.is_match(&marker))
+        || !marker.symlink_metadata().is_ok_and(|metadata| metadata.is_file())
+    {
+        return Ok(None);
+    }
+
+    let Some(repo) = open_git_repo(&marker)? else { return Ok(None) };
+    let Some(name) = repo.git_dir().file_name() else { return Ok(None) };
+    let id = gix::path::os_str_into_bstr(name)?;
+    let Some(registration) = repo.worktree_proxy_by_id(id)? else { return Ok(None) };
+
+    // Both ends of the registration must match to reject copied worktree pointers.
+    let registered = same_file::is_same_file(registration.git_dir(), repo.git_dir())?
+        && same_file::is_same_file(registration.base()?, root)?;
+    Ok(registered.then_some(repo))
+}
+
 /// Opens the given Git repository with explicit control over the
 /// `open_path_as_is` option, returning None if not.
 pub fn open_git_repo_with_options(

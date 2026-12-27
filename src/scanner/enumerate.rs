@@ -51,7 +51,7 @@ use crate::{
     git_commit_metadata::{CommitMetadata, intern_git_identity},
     git_pack_cache::{SharedPackCache, install_shared_pack_cache},
     git_repo_enumerator::{GitBlobMetadata, GitBlobSource, MIN_SCANNABLE_BLOB_SIZE},
-    input::scan_repo_from_sync_with_cache,
+    input::{open_linked_worktree, scan_repo_from_sync_with_cache},
     matcher::{Match, Matcher, MatcherStats, NativeScan},
     open_git_repo_with_options,
     origin::{Origin, OriginSet},
@@ -371,6 +371,7 @@ struct EnumeratorConfig<'a> {
     selection_base: PathBuf,
     #[cfg(windows)]
     explicit_paths: HashSet<&'a Path>,
+    worktree_roots: HashSet<&'a Path>,
     enumerate_git_history: bool,
     collect_git_metadata: bool,
     repo_scan_timeout: Option<Duration>,
@@ -556,6 +557,12 @@ pub fn enumerate_filesystem_inputs(
         } else {
             HashSet::new()
         },
+        // The runner also passes repositories discovered beneath the requested paths.
+        worktree_roots: input_roots
+            .iter()
+            .filter(|root| args.input_specifier_args.path_inputs.contains(root))
+            .map(PathBuf::as_path)
+            .collect(),
         enumerate_git_history: match args.input_specifier_args.git_history {
             GitHistoryMode::Full => true,
             GitHistoryMode::None => false,
@@ -2751,17 +2758,17 @@ impl<'cfg> ParallelBlobIterator for (&'cfg EnumeratorConfig<'_>, FoundInput) {
             // ───────────── directory (possible Git repo) ─────────────
             FoundInput::Directory(i) => {
                 let path = &i.path;
-                let open_path_as_is = cfg.git_diff.is_none();
+                let walking = cfg.git_diff.is_none();
 
-                if open_path_as_is && !cfg.enumerate_git_history {
+                if walking && !cfg.enumerate_git_history {
                     return Ok(None);
                 }
 
-                // Try to open a Git repository at that path
-                let repository = match open_git_repo_with_options(path, open_path_as_is)? {
-                    Some(r) => r,
-                    None => return Ok(None),
-                };
+                let mut repository = open_git_repo_with_options(path, walking)?;
+                if walking && repository.is_none() && cfg.worktree_roots.contains(path.as_path()) {
+                    repository = open_linked_worktree(path, cfg.exclude_globset.as_deref())?;
+                }
+                let Some(repository) = repository else { return Ok(None) };
 
                 debug!("Found Git repository at {}", path.display());
                 let t_start = Instant::now();

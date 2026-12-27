@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Fix local Git history and commit range scans in SHA-256 repositories.
+- Include Git history in full scans of explicitly selected linked worktrees.
 
 ## [v2.25.0]
 

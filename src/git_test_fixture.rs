@@ -78,6 +78,18 @@ pub(crate) fn detach_head(repo: &Repository, id: ObjectId) -> Result<()> {
     reference(repo, "HEAD", id, PreviousValue::Any, "detach HEAD")
 }
 
+/// Use native paths for worktree links because gix cannot resolve MSYS2's POSIX paths on Windows.
+pub(crate) fn add_worktree(repo: &Repository, path: &Path, head: ObjectId) -> Result<Repository> {
+    let repo = gix::open_opts(
+        repo.git_dir(),
+        gix::open::Options::isolated()
+            .config_overrides(["user.name=tester", "user.email=tester@example.com"]),
+    )?;
+    let head = gix::worktree::add::Head::Detached(head);
+    let prepared = repo.prepare_add_worktree(path, head, &AtomicBool::new(false))?;
+    Ok(prepared.persist()?)
+}
+
 pub(crate) fn tag(
     repo: &Repository,
     name: &str,

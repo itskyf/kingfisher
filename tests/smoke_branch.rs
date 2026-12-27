@@ -815,11 +815,11 @@ fn remote_branch_scans_use_narrow_caches_separate_from_full_clones() -> Result<(
     Ok(())
 }
 
-#[test]
-fn sha256_history_reports_the_commit_that_added_a_deleted_secret() -> Result<()> {
-    let dir = tempdir()?;
+fn sha256_repo_with_deleted_secret(
+    path: &Path,
+) -> Result<(gix::Repository, gix::ObjectId, gix::ObjectId)> {
     let repo = gix::ThreadSafeRepository::init_opts(
-        dir.path(),
+        path,
         gix::create::Kind::WithWorktree,
         gix::create::Options { object_hash: Some(gix::hash::Kind::Sha256), ..Default::default() },
         gix::open::Options::isolated(),
@@ -835,15 +835,56 @@ fn sha256_history_reports_the_commit_that_added_a_deleted_secret() -> Result<()>
     let base = fixture::commit(&repo, Some("HEAD"), &sig, &sig, "base", &empty_tree, &[])?;
     let added = fixture::commit(&repo, Some("HEAD"), &sig, &sig, "add", &secret_tree, &[&base])?;
     fixture::commit(&repo, Some("HEAD"), &sig, &sig, "remove", &empty_tree, &[&added])?;
+    Ok((repo, base, added))
+}
 
-    Command::new(assert_cmd::cargo::cargo_bin!("kingfisher"))
-        .arg("scan")
+fn github_scan() -> Command {
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("kingfisher"));
+    cmd.args(["scan", "--rule", "github", "--no-validate", "--no-update-check", "--format=toon"]);
+    cmd
+}
+
+fn toon_report(result: &assert_cmd::assert::Assert) -> Result<serde_json::Value> {
+    let output = std::str::from_utf8(&result.get_output().stdout)?;
+    Ok(toon_format::decode_default(output)?)
+}
+
+#[test]
+fn sha256_history_reports_the_commit_that_added_a_deleted_secret() -> Result<()> {
+    let dir = tempdir()?;
+    let (_, base, added) = sha256_repo_with_deleted_secret(dir.path())?;
+    let result = github_scan()
         .arg(dir.path())
         .args(["--since-commit", &base.to_string(), "--branch", "HEAD"])
-        .args(["--rule", "github", "--no-validate", "--no-update-check", "--format", "toon"])
         .assert()
-        .code(200)
-        .stdout(contains(GITHUB_TOKEN_VALUE).and(contains(added.to_string())));
+        .code(200);
+    let report = toon_report(&result)?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["snippet"], GITHUB_TOKEN_VALUE);
+    assert_eq!(finding["git_commit_id"], added.to_string());
+    Ok(())
+}
+
+#[test]
+fn full_scan_reads_history_only_for_explicitly_selected_linked_worktrees() -> Result<()> {
+    let main = tempdir()?;
+    let workspace = tempdir()?;
+    let linked = workspace.path().join("linked");
+    let (repo, _, added) = sha256_repo_with_deleted_secret(main.path())?;
+    fixture::add_worktree(&repo, &linked, repo.head_id()?.detach())?;
+
+    let result = github_scan().arg(&linked).assert().code(200);
+    let report = toon_report(&result)?;
+    let finding = &report["findings"][0];
+    assert_eq!(finding["snippet"], GITHUB_TOKEN_VALUE);
+    assert_eq!(finding["git_commit_id"], added.to_string());
+
+    let copy = tempdir()?;
+    fs::copy(linked.join(".git"), copy.path().join(".git"))?;
+    let result = github_scan().arg(copy.path()).arg(workspace.path()).assert().success();
+    let report = toon_report(&result)?;
+    assert_eq!(report["audit"]["summary"]["scan_succeeded"], 2);
+    assert_eq!(report["findings"], serde_json::json!([]));
     Ok(())
 }
 
